@@ -1195,11 +1195,38 @@ class Database:
     async def add_fbig_noproxy_urls(self, urls: list, priority: int = 0):
         if not urls:
             return
+        from datetime import datetime, timedelta
+
         async with self.pool.acquire() as conn:
-            await conn.executemany('''
-                INSERT INTO fbig_noproxy_queue (url, priority, status) VALUES ($1, $2, 'pending')
-                ON CONFLICT (url) DO UPDATE SET status = 'pending', priority = EXCLUDED.priority, updated_at = NOW();
-            ''', [(u, priority) for u in urls])
+            if priority >= 200:
+                min_ts = await conn.fetchval(
+                    "SELECT MIN(updated_at) FROM fbig_noproxy_queue WHERE status = 'pending';"
+                )
+                now_utc = datetime.utcnow()
+                anchor = min(min_ts, now_utc) if min_ts is not None else now_utc
+                base_ts = anchor - timedelta(seconds=max(10, len(urls) + 5))
+
+                records = [
+                    (u, priority, base_ts + timedelta(milliseconds=idx))
+                    for idx, u in enumerate(urls)
+                ]
+                await conn.executemany('''
+                    INSERT INTO fbig_noproxy_queue (url, priority, status, updated_at)
+                    VALUES ($1, $2, 'pending', $3)
+                    ON CONFLICT (url) DO UPDATE SET
+                        status = 'pending',
+                        priority = EXCLUDED.priority,
+                        updated_at = EXCLUDED.updated_at;
+                ''', records)
+            else:
+                await conn.executemany('''
+                    INSERT INTO fbig_noproxy_queue (url, priority, status, updated_at)
+                    VALUES ($1, $2, 'pending', NOW())
+                    ON CONFLICT (url) DO UPDATE SET
+                        status = 'pending',
+                        priority = EXCLUDED.priority,
+                        updated_at = NOW();
+                ''', [(u, priority) for u in urls])
 
     async def get_fbig_noproxy_batch(self, batch_size: int = 1, ig_only: bool = False):
         async with self.pool.acquire() as conn:

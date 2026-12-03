@@ -974,7 +974,7 @@ async def fb_collect_reactions_users(page, target_url: str, max_photos: int = 10
     return users_network
 
 
-@router.callback_query(F.data.in_(["add_fbig_noproxy_batch", "add_fbig_noproxy_top"]))
+@router.callback_query(F.data == "add_fbig_noproxy_batch")
 async def request_fbig_noproxy_batch(callback: CallbackQuery, state: FSMContext):
     if callback.from_user.id not in ADMIN_IDS:
         return
@@ -1014,7 +1014,7 @@ async def process_fbig_noproxy_batch(message: Message, state: FSMContext):
                 clean_fb = clean.split('?')[0].rstrip('/') + '/'
                 normalized_urls.append(clean_fb)
 
-    normalized_urls = list(set(normalized_urls))
+    normalized_urls = list(dict.fromkeys(normalized_urls))
     if not normalized_urls:
         await message.answer("❌ У надісланих даних не знайдено коректних посилань на профілі.")
         return
@@ -1457,30 +1457,33 @@ def get_kasm_cdp_url() -> str:
     return f"http://{_get_container_ip()}:{KASM_SOCAT_PORT}"
 
 
-def ensure_kasm_cdp_bridge() -> bool:
+def _ensure_kasm_cdp_bridge_sync() -> bool:
     """
-    Проверяет, что боевой Chrome Kasm отвечает по CDP.
-    Если socat не поднят — поднимает его (не трогая Chrome и профили).
-    Возвращает True, если CDP доступен с хоста.
+    Синхронная проверка CDP-моста (вызывается через asyncio.to_thread, чтобы не вешать event loop).
+    Проверяет не только /json/version, но и /json/list (отзывчивость вкладок).
     """
-    import subprocess, time, urllib.request
+    import subprocess
+    import time
+    import urllib.request
 
     cid = get_kasm_container_id()
+    cdp_base = get_kasm_cdp_url()
 
-    # 1) Уже работает мост с хоста?
+    # 1) Проверяем, отвечает ли внешний socat-мост и список вкладок
     try:
-        r = urllib.request.urlopen(f"{get_kasm_cdp_url()}/json/version", timeout=3)
-        if r.status == 200:
+        r1 = urllib.request.urlopen(f"{cdp_base}/json/version", timeout=3)
+        r2 = urllib.request.urlopen(f"{cdp_base}/json/list", timeout=3)
+        if r1.status == 200 and r2.status == 200:
             return True
     except Exception:
         pass
 
-    # 2) Проверяем, открыт ли Chrome пользователем внутри контейнера
+    # 2) Проверяем Chrome внутри контейнера с жёстким timeout
     try:
         r = subprocess.run(
-            f"docker exec {cid} "
+            f"timeout 5 docker exec {cid} "
             f"curl -s -m 3 http://127.0.0.1:{KASM_CDP_PORT}/json/version",
-            shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=6
+            shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=7
         )
         if b"webSocketDebuggerUrl" not in (r.stdout or b""):
             logging.error("❌ Kasm Chrome НЕ отвечает по CDP. Открой Хром внутри сессии Kasm.")
@@ -1489,32 +1492,55 @@ def ensure_kasm_cdp_bridge() -> bool:
         logging.error(f"❌ Не могу проверить Kasm Chrome: {e}")
         return False
 
-    # 3) Chrome внутри живой — поднимаем/перезапускаем socat мост на хост
+    # 3) Перезапускаем socat с keepalive
     subprocess.run(
-        f"docker exec {cid} bash -c "
+        f"timeout 5 docker exec {cid} bash -c "
         f"'pkill -9 -f \"socat TCP-LISTEN:{KASM_SOCAT_PORT}\" || true'",
-        shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=7
     )
-    time.sleep(1)
+    time.sleep(0.5)
     subprocess.run(
-        f"docker exec -d {cid} "
-        f"socat TCP-LISTEN:{KASM_SOCAT_PORT},fork,reuseaddr "
-        f"TCP:127.0.0.1:{KASM_CDP_PORT}",
-        shell=True
+        f"timeout 5 docker exec -d {cid} "
+        f"socat TCP-LISTEN:{KASM_SOCAT_PORT},fork,reuseaddr,keepalive "
+        f"TCP:127.0.0.1:{KASM_CDP_PORT},keepalive",
+        shell=True, timeout=7
     )
-    time.sleep(2)
+    time.sleep(1.5)
 
-    # 4) Проверяем доступность снаружи
     try:
-        r = urllib.request.urlopen(f"{get_kasm_cdp_url()}/json/version", timeout=3)
+        r = urllib.request.urlopen(f"{cdp_base}/json/list", timeout=3)
         return r.status == 200
     except Exception:
         return False
+        
+def ensure_kasm_cdp_bridge() -> bool:
+    return _ensure_kasm_cdp_bridge_sync()
 
 
-def stop_kasm_worker_chrome():
-    """Заглушка. Ничего не делаем — Chrome боевой и должен жить."""
-    pass
+async def ensure_kasm_cdp_bridge_async() -> bool:
+    return await asyncio.to_thread(_ensure_kasm_cdp_bridge_sync)
+
+
+async def recover_frozen_kasm_chrome():
+    """
+    Лечит зависший рендерер Chrome внутри Kasm без перезагрузки VDS и без потери авторизации:
+    убивает только зависшие дочерние процессы --type=renderer (главный процесс Chrome и профиль остаются живы).
+    """
+    def _kill_renderers():
+        import subprocess
+        cid = get_kasm_container_id()
+        logging.warning("🩺 [Kasm Chrome] Обнаружено зависание рендерера! Сбрасываем зависшие вкладки (--type=renderer)...")
+        subprocess.run(
+            f"timeout 6 docker exec {cid} bash -c "
+            f"'pkill -9 -f \"chrome.*--type=renderer\" || true'",
+            shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8
+        )
+
+    try:
+        await asyncio.to_thread(_kill_renderers)
+        await asyncio.sleep(3)
+    except Exception as e:
+        logging.error(f"❌ [Kasm Chrome] Ошибка сброса рендереров: {e}")
 
 
 # --- ДОДАВАННЯ ЗАВДАНЬ INSTAGRAM / FB NOPROXY ---
@@ -1759,6 +1785,8 @@ async def process_fbig_noproxy_top(message: Message, state: FSMContext):
             normalized_urls.append(f"https://www.instagram.com/{uname}/")
         else:
             normalized_urls.append(clean)
+
+    normalized_urls = list(dict.fromkeys(normalized_urls))
 
     await state.clear()
     await db.add_fbig_noproxy_urls(normalized_urls, priority=200)
@@ -2390,18 +2418,27 @@ async def smart_human_scroll(page, steps: int = 8):
 
 
 async def ig_fetch_image_bytes(page, img_url: str) -> bytes:
-    """Скачивание картинки через контекст вкладки с куками сессии."""
-    b64_data = await page.evaluate('''async (url) => {
-        const response = await fetch(url);
-        if (!response.ok) throw new Error(`Fetch failed: ${response.status}`);
-        const blob = await response.blob();
-        return new Promise((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onloadend = () => resolve(reader.result.split(',')[1]);
-            reader.onerror = reject;
-            reader.readAsDataURL(blob);
-        });
-    }''', img_url)
+    """Скачивание картинки через контекст вкладки с жёстким таймаутом AbortController + asyncio.wait_for."""
+    b64_data = await asyncio.wait_for(
+        page.evaluate('''async (url) => {
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 12000);
+            try {
+                const response = await fetch(url, { signal: controller.signal });
+                if (!response.ok) throw new Error(`Fetch failed: ${response.status}`);
+                const blob = await response.blob();
+                return await new Promise((resolve, reject) => {
+                    const reader = new FileReader();
+                    reader.onloadend = () => resolve(reader.result.split(',')[1]);
+                    reader.onerror = reject;
+                    reader.readAsDataURL(blob);
+                });
+            } finally {
+                clearTimeout(timer);
+            }
+        }''', img_url),
+        timeout=15.0
+    )
     return base64.b64decode(b64_data)
 
 
@@ -2777,7 +2814,7 @@ def ig_filter_best_angles(faces_list: list, sim_threshold: float = 0.48, max_per
 
 
 async def fbig_noproxy_worker():
-    """FB/IG воркер через CDP — працює у бойовому Chrome Kasm."""
+    """FB/IG воркер через CDP — с жёсткими таймаутами на каждый шаг и авто-восстановлением зависшего Chrome."""
     from core import get_engine_pool
     import numpy as np
     import aiohttp
@@ -2793,20 +2830,20 @@ async def fbig_noproxy_worker():
     }
 
     def _to_numpy_vector(raw_vec) -> np.ndarray:
-        """Безпечне перетворення pgvector.Vector, list або ndarray у числовий float32 numpy масив."""
         if hasattr(raw_vec, 'to_numpy'):
             return raw_vec.to_numpy().astype(np.float32)
         elif hasattr(raw_vec, '__iter__'):
             return np.asarray(list(raw_vec), dtype=np.float32)
         return np.asarray(raw_vec, dtype=np.float32)
 
-    current_mode = "ALL"  # Режими: "ALL" (FB + IG) або "IG_ONLY" (тільки IG)
+    current_mode = "ALL"
     mode_start_time = time.time()
+    consecutive_cdp_hangs = 0
 
     while True:
         await fbig_noproxy_active_event.wait()
 
-        if not ensure_kasm_cdp_bridge():
+        if not await ensure_kasm_cdp_bridge_async():
             logging.error("❌ Kasm CDP недоступний. Ждём 15 сек...")
             await asyncio.sleep(15)
             continue
@@ -2816,13 +2853,25 @@ async def fbig_noproxy_worker():
 
         try:
             async with async_playwright() as p:
-                browser = await p.chromium.connect_over_cdp(cdp_url)
+                browser = await asyncio.wait_for(p.chromium.connect_over_cdp(cdp_url), timeout=20.0)
                 context = browser.contexts[0]
                 pool = get_engine_pool()
 
+                # Закрываем зависшие лишние вкладки от предыдущих циклов (не трогая первую основную вкладку пользователя)
+                try:
+                    existing_pages = context.pages
+                    if len(existing_pages) > 1:
+                        logging.info(f"🧹 [FB/IG Worker] Закрываем {len(existing_pages) - 1} лишних вкладок в Chrome...")
+                        for stale_page in existing_pages[1:]:
+                            try:
+                                await asyncio.wait_for(stale_page.close(), timeout=5.0)
+                            except Exception:
+                                pass
+                except Exception:
+                    pass
+
                 async with aiohttp.ClientSession(headers=img_headers) as http_session:
                     while fbig_noproxy_active_event.is_set():
-                        
                         elapsed = time.time() - mode_start_time
                         if current_mode == "ALL" and elapsed >= 3600:
                             current_mode = "IG_ONLY"
@@ -2833,7 +2882,7 @@ async def fbig_noproxy_worker():
                             mode_start_time = time.time()
                             logging.info("🔄 [FB/IG Worker] Таймер: Перехід в режим ALL (на 1 годину). Обробляються FB та IG.")
 
-                        if not ensure_kasm_cdp_bridge():
+                        if not await ensure_kasm_cdp_bridge_async():
                             break
 
                         tasks = await db.get_fbig_noproxy_batch(1, ig_only=(current_mode == "IG_ONLY"))
@@ -2847,32 +2896,39 @@ async def fbig_noproxy_worker():
                                        or "fb.com" in current_url.lower())
                         platform_tag = "facebook" if is_facebook else "instagram"
 
-                        page = await context.new_page()
-                        try:
+                        logging.info(f"▶️ [{platform_tag.upper()}] Взято в работу: {current_url}")
+                        page = None
+
+                        async def _process_one_profile():
+                            nonlocal page
+                            page = await asyncio.wait_for(context.new_page(), timeout=15.0)
+                            page.set_default_timeout(20000)
+                            page.set_default_navigation_timeout(35000)
+
                             await page.goto(current_url, wait_until="domcontentloaded", timeout=35000)
                             await page.wait_for_timeout(2500)
 
                             if "accounts/login" in page.url or "login.php" in page.url:
                                 logging.warning(f"⚠️ Сесія злетіла: {current_url}")
                                 await db.update_fbig_noproxy_status(current_url, 'error')
-                                continue
+                                return
 
                             if is_facebook and not is_same_fb_target(current_url, page.url):
                                 logging.warning(f"🛑 FB redirect {current_url} → {page.url}")
                                 await db.update_fbig_noproxy_status(current_url, 'completed')
-                                continue
+                                return
 
-                            body_text = await page.inner_text("body") if await page.query_selector("body") else ""
+                            body_text = await asyncio.wait_for(page.inner_text("body"), timeout=10.0) if await page.query_selector("body") else ""
                             if is_facebook and ("Цей вміст зараз недоступний" in body_text
                                                 or "This content isn't available" in body_text):
                                 await db.update_fbig_noproxy_status(current_url, 'completed')
-                                continue
+                                return
 
                             photo_targets = []
                             meta = {}
 
                             if is_facebook:
-                                meta = await fb_extract_profile_meta(page, current_url)
+                                meta = await asyncio.wait_for(fb_extract_profile_meta(page, current_url), timeout=20.0)
                                 uname_display = meta.get("full_name") or "FB_User"
                                 if meta.get("avatar_url"):
                                     photo_targets.append({"url": meta["avatar_url"],
@@ -2880,22 +2936,22 @@ async def fbig_noproxy_worker():
                                 if meta.get("cover_url"):
                                     photo_targets.append({"url": meta["cover_url"],
                                                           "prefix": f"fb_{uuid.uuid4().hex[:6]}_cv"})
-                                fb_photos = await fb_collect_photos(page, current_url, max_target=50)
+                                fb_photos = await asyncio.wait_for(fb_collect_photos(page, current_url, max_target=50), timeout=45.0)
                                 for idx, fp in enumerate(fb_photos, 1):
                                     photo_targets.append({"url": fp["img_url"],
                                                           "prefix": f"fb_{uuid.uuid4().hex[:6]}_p{idx}"})
                             else:
-                                meta = await ig_extract_profile_meta(page)
+                                meta = await asyncio.wait_for(ig_extract_profile_meta(page), timeout=20.0)
                                 username = meta.get("username")
                                 if not username or username.lower() in ["accounts", "login"]:
                                     await db.update_fbig_noproxy_status(current_url, 'error')
-                                    continue
+                                    return
                                 uname_display = f"@{username}"
                                 if meta.get("avatar_url"):
                                     photo_targets.append({"url": meta["avatar_url"],
                                                           "prefix": f"ig_{username}_av"})
                                 target_posts = min(meta.get("posts_count_num") or 50, 50)
-                                posts = await ig_collect_posts(page, max_target=target_posts)
+                                posts = await asyncio.wait_for(ig_collect_posts(page, max_target=target_posts), timeout=50.0)
                                 for idx, post in enumerate(posts, 1):
                                     photo_targets.append({
                                         "url": post["img_url"],
@@ -2918,8 +2974,6 @@ async def fbig_noproxy_worker():
                                                 b = await resp.read()
                                                 if len(b) > 800:
                                                     img_bytes = b
-                                            else:
-                                                logging.debug(f"HTTP {resp.status} для {img_url[:60]}")
                                     except Exception as ex_net:
                                         logging.debug(f"Network error для {img_url[:60]}: {ex_net}")
 
@@ -2930,7 +2984,6 @@ async def fbig_noproxy_worker():
                                             logging.debug(f"Browser fetch error для {img_url[:60]}: {ex_fetch}")
 
                                     if not img_bytes:
-                                        logging.warning(f"⚠️ [{platform_tag.upper()}] Не вдалося завантажити байти для {prefix} ({img_url[:60]}...)")
                                         return
 
                                     try:
@@ -2941,7 +2994,11 @@ async def fbig_noproxy_worker():
                                     except Exception as ex:
                                         logging.error(f"❌ infer {prefix}: {ex}")
 
-                            await asyncio.gather(*[dl_and_extract(t) for t in photo_targets], return_exceptions=True)
+                            if photo_targets:
+                                await asyncio.wait_for(
+                                    asyncio.gather(*[dl_and_extract(t) for t in photo_targets], return_exceptions=True),
+                                    timeout=90.0
+                                )
 
                             unique_faces = ig_filter_best_angles(raw_faces, sim_threshold=0.48, max_per_cluster=3)
 
@@ -3005,19 +3062,41 @@ async def fbig_noproxy_worker():
                             )
                             await db.update_fbig_noproxy_status(current_url, 'completed')
 
+                        try:
+                            # Жёсткий общий лимит 180 секунд на один профиль
+                            await asyncio.wait_for(_process_one_profile(), timeout=180.0)
+                            consecutive_cdp_hangs = 0
+                        except asyncio.TimeoutError:
+                            consecutive_cdp_hangs += 1
+                            logging.error(
+                                f"⏰ [{platform_tag.upper()}] ТАЙМАУТ 180с на {current_url} "
+                                f"(зависаний подряд: {consecutive_cdp_hangs}). Возвращаем в очередь и сбрасываем CDP..."
+                            )
+                            await db.update_fbig_noproxy_status(current_url, 'pending')
+                            if consecutive_cdp_hangs >= 2:
+                                await recover_frozen_kasm_chrome()
+                                consecutive_cdp_hangs = 0
+                            break  # Переподключаем connect_over_cdp заново
                         except Exception as page_ex:
                             logging.error(f"❌ [{platform_tag.upper()}] {current_url}: {page_ex}", exc_info=True)
                             await db.update_fbig_noproxy_status(current_url, 'error')
+                            if "Target closed" in str(page_ex) or "Browser closed" in str(page_ex) or "Session closed" in str(page_ex):
+                                break
                         finally:
-                            try:
-                                await page.close()
-                            except Exception:
-                                pass
+                            if page is not None:
+                                try:
+                                    await asyncio.wait_for(page.close(), timeout=8.0)
+                                except Exception:
+                                    pass
 
                         await asyncio.sleep(2)
 
         except Exception as e:
-            logging.error(f"⚠️ [FB/IG Worker CDP]: {e}")
+            logging.error(f"⚠️ [FB/IG Worker CDP]: {e}", exc_info=True)
+            consecutive_cdp_hangs += 1
+            if consecutive_cdp_hangs >= 2:
+                await recover_frozen_kasm_chrome()
+                consecutive_cdp_hangs = 0
             await asyncio.sleep(5)
 
 
