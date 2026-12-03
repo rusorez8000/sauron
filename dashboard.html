@@ -1,0 +1,904 @@
+<!DOCTYPE html>
+<html lang="uk" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="referrer" content="no-referrer">
+    <title>Bourne Identity</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>tailwind.config = { darkMode: 'class' }</script>
+    <style>
+        body { background-color: #0f172a; color: #f8fafc; }
+        .switch { position: relative; display: inline-block; width: 44px; height: 24px; }
+        .switch input { opacity: 0; width: 0; height: 0; }
+        .slider { position: absolute; cursor: pointer; top: 0; left: 0; right: 0; bottom: 0; background-color: #475569; transition: .2s; border-radius: 24px; }
+        .slider:before { position: absolute; content: ""; height: 18px; width: 18px; left: 3px; bottom: 3px; background-color: white; transition: .2s; border-radius: 50%; }
+        input:checked + .slider { background-color: #10b981; }
+        input:checked + .slider:before { transform: translateX(20px); }
+        input:disabled + .slider { opacity: 0.5; cursor: wait; }
+        .hidden { display: none !important; }
+        .tab-btn.active { border-bottom: 2px solid #10b981; color: #10b981; }
+        .subtab-btn.active { background-color: #1e293b; color: #34d399; }
+        .file-upload-wrapper { position: relative; cursor: pointer; }
+        .file-upload-wrapper input[type="file"] { position: absolute; left: 0; top: 0; opacity: 0; cursor: pointer; height: 100%; width: 100%; }
+        .custom-scrollbar::-webkit-scrollbar { width: 6px; height: 6px; }
+        .custom-scrollbar::-webkit-scrollbar-thumb { background: #475569; border-radius: 10px; }
+    </style>
+</head>
+<body class="min-h-screen p-0 m-0">
+
+    <!-- ЕКРАН БЛОКУВАННЯ -->
+    <div id="screen-disabled" class="hidden h-screen w-full flex items-center justify-center bg-slate-950">
+        <div class="text-center">
+            <div class="text-6xl mb-4">🛑</div>
+            <h1 class="text-2xl font-bold text-white mb-2">Сайт вимкнено</h1>
+            <p class="text-slate-400">Увімкніть доступ у Telegram-боті.</p>
+        </div>
+    </div>
+
+    <!-- ЕКРАН ЛОГІНУ -->
+    <div id="screen-login" class="hidden h-screen w-full flex items-center justify-center bg-slate-900">
+        <div class="bg-slate-800 p-8 rounded-xl border border-slate-700 w-full max-w-sm shadow-xl">
+            <h2 class="text-2xl font-bold mb-6 text-center text-emerald-400">Вхід у систему</h2>
+            <input type="password" id="passkey" placeholder="Введіть ключ доступу..." class="w-full bg-slate-900 border border-slate-700 rounded-lg px-4 py-3 mb-4 text-white focus:outline-none focus:border-emerald-500" onkeypress="if(event.key === 'Enter') login()">
+            <button onclick="login()" class="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-3 rounded-lg transition">Увійти</button>
+            <p id="login-error" class="text-red-400 text-sm mt-4 text-center hidden"></p>
+        </div>
+    </div>
+
+    <!-- МОДАЛЬНЕ ВІКНО ПЕРЕГЛЯДУ ЧЕРГИ -->
+    <div id="queue-modal" class="hidden fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+        <div class="bg-slate-800 border border-slate-700 rounded-xl w-full max-w-3xl max-h-[85vh] flex flex-col shadow-2xl">
+            <div class="px-6 py-4 border-b border-slate-700 flex justify-between items-center">
+                <h3 id="queue-modal-title" class="text-lg font-bold text-emerald-400">Перегляд черги</h3>
+                <button onclick="closeQueueModal()" class="text-slate-400 hover:text-white text-xl font-bold">&times;</button>
+            </div>
+            <div class="p-4 border-b border-slate-700 flex gap-3">
+                <input type="text" id="queue-search-input" placeholder="Фільтр за URL або ID..." class="w-full bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500" oninput="debouncedLoadQueueItems()">
+                <button onclick="loadQueueItems()" class="bg-slate-700 hover:bg-slate-600 px-4 py-2 rounded-lg text-sm font-medium transition">Оновити</button>
+            </div>
+            <div id="queue-modal-body" class="p-4 overflow-y-auto custom-scrollbar space-y-2 flex-1"></div>
+            <div class="px-6 py-3 border-t border-slate-700 bg-slate-900/50 flex justify-between items-center text-xs text-slate-400">
+                <span id="queue-modal-count">Показано: 0</span>
+                <button onclick="closeQueueModal()" class="bg-slate-700 hover:bg-slate-600 text-white px-4 py-1.5 rounded transition">Закрити</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ЕКРАН ДОДАТКУ -->
+    <div id="screen-app" class="hidden min-h-screen">
+        <nav class="bg-slate-800 border-b border-slate-700 sticky top-0 z-10">
+            <div class="max-w-6xl mx-auto px-4 flex justify-between items-center h-16 overflow-x-auto">
+                <div class="flex items-center gap-6">
+                    <div class="text-xl font-bold text-emerald-400 shrink-0">Bourne Identity</div>
+                    <div class="flex gap-4 whitespace-nowrap">
+                        <button onclick="switchTab('search')" id="tab-search" class="tab-btn active px-2 py-5 text-sm font-medium hover:text-emerald-400 transition">Пошук по базі</button>
+                        <button onclick="switchTab('analyze')" id="tab-analyze" class="tab-btn px-2 py-5 text-sm font-medium hover:text-emerald-400 transition">Аналіз зв'язків</button>
+                        <button onclick="switchTab('compare')" id="tab-compare" class="tab-btn px-2 py-5 text-sm font-medium hover:text-emerald-400 transition">Порівняння облич</button>
+                        <button onclick="switchTab('admin')" id="tab-admin" class="tab-btn px-2 py-5 text-sm font-medium hover:text-emerald-400 transition hidden">Адмін Панель</button>
+                    </div>
+                </div>
+                <div class="flex items-center gap-4 shrink-0">
+                    <span id="user-role-badge" class="text-xs font-bold bg-slate-700 px-2 py-1 rounded text-slate-300">USER</span>
+                    <button onclick="logout()" class="text-sm text-slate-400 hover:text-red-400 transition">Вийти</button>
+                </div>
+            </div>
+        </nav>
+
+        <div class="max-w-6xl mx-auto p-6">
+            
+            <!-- Вкладка: ПОШУК -->
+            <div id="view-search" class="block">
+                <div class="flex gap-2 mb-4">
+                    <button onclick="switchSubTab('search', 'text')" id="search-subtab-text" class="subtab-btn active px-4 py-2 rounded-lg text-sm transition font-medium">Текстовий пошук</button>
+                    <button onclick="switchSubTab('search', 'photo')" id="search-subtab-photo" class="subtab-btn px-4 py-2 rounded-lg text-sm text-slate-400 hover:bg-slate-800 transition font-medium">Пошук по фото</button>
+                </div>
+
+                <div class="bg-slate-800 p-6 rounded-xl border border-slate-700 mb-6">
+                    <div id="search-module-text" class="flex gap-4">
+                        <input type="text" id="search-query" placeholder="Введіть ПІБ, посилання або інфо..." class="w-full bg-slate-900 border border-slate-600 rounded-lg px-4 py-3 text-white focus:outline-none focus:border-emerald-500" onkeypress="if(event.key === 'Enter') doTextSearch()">
+                        <button onclick="doTextSearch()" class="bg-blue-600 hover:bg-blue-500 px-6 rounded-lg font-bold transition">Знайти</button>
+                    </div>
+                    
+                    <div id="search-module-photo" class="hidden flex gap-4 items-center">
+                        <div class="file-upload-wrapper w-full bg-slate-900 border-2 border-dashed border-slate-600 rounded-lg p-4 text-center hover:border-emerald-500 transition">
+                            <span id="search-photo-label" class="text-slate-400">Натисніть для вибору еталонного фото...</span>
+                            <input type="file" id="search-photo-input" accept="image/*" onchange="previewFile(this, 'search-photo-preview', 'search-photo-label')">
+                        </div>
+                        <img id="search-photo-preview" class="hidden w-16 h-16 object-cover rounded border border-slate-600">
+                        <button onclick="doPhotoSearch()" class="bg-blue-600 hover:bg-blue-500 px-6 py-4 rounded-lg font-bold transition whitespace-nowrap">Знайти обличчя</button>
+                    </div>
+                </div>
+                
+                <div id="search-loader" class="hidden text-center text-slate-400 my-8">⏳ Обробка запиту...</div>
+                <div id="search-results" class="grid grid-cols-1 md:grid-cols-2 gap-4 items-start"></div>
+            </div>
+
+            <!-- Вкладка: АНАЛІЗ -->
+            <div id="view-analyze" class="hidden">
+                <div class="flex gap-2 mb-4">
+                    <button onclick="switchSubTab('analyze', 'contacts')" id="analyze-subtab-contacts" class="subtab-btn active px-4 py-2 rounded-lg text-sm transition font-medium">Контакти (1 фото)</button>
+                    <button onclick="switchSubTab('analyze', 'mutual')" id="analyze-subtab-mutual" class="subtab-btn px-4 py-2 rounded-lg text-sm text-slate-400 hover:bg-slate-800 transition font-medium">Спільні зв'язки (2 фото)</button>
+                </div>
+
+                <div class="bg-slate-800 p-6 rounded-xl border border-slate-700 mb-6">
+                    <div id="analyze-module-contacts" class="flex gap-4 items-center">
+                        <div class="file-upload-wrapper w-full bg-slate-900 border-2 border-dashed border-slate-600 rounded-lg p-4 text-center hover:border-emerald-500 transition">
+                            <span id="contact-photo-label" class="text-slate-400">Фото особи (еталон)...</span>
+                            <input type="file" id="contact-photo-input" accept="image/*" onchange="previewFile(this, 'contact-photo-preview', 'contact-photo-label')">
+                        </div>
+                        <img id="contact-photo-preview" class="hidden w-16 h-16 object-cover rounded border border-slate-600">
+                        <button onclick="doContactsAnalysis()" class="bg-purple-600 hover:bg-purple-500 px-6 py-4 rounded-lg font-bold transition whitespace-nowrap">Витягнути контакти</button>
+                    </div>
+
+                    <div id="analyze-module-mutual" class="hidden">
+                        <div class="flex gap-4 items-center mb-4">
+                            <div class="file-upload-wrapper w-full bg-slate-900 border-2 border-dashed border-slate-600 rounded-lg p-4 text-center hover:border-emerald-500 transition">
+                                <span id="mut1-photo-label" class="text-slate-400">Фото 1 (Особа А)...</span>
+                                <input type="file" id="mut1-photo-input" accept="image/*" onchange="previewFile(this, 'mut1-photo-preview', 'mut1-photo-label')">
+                            </div>
+                            <img id="mut1-photo-preview" class="hidden w-16 h-16 object-cover rounded border border-slate-600">
+                        </div>
+                        <div class="flex gap-4 items-center">
+                            <div class="file-upload-wrapper w-full bg-slate-900 border-2 border-dashed border-slate-600 rounded-lg p-4 text-center hover:border-emerald-500 transition">
+                                <span id="mut2-photo-label" class="text-slate-400">Фото 2 (Особа Б)...</span>
+                                <input type="file" id="mut2-photo-input" accept="image/*" onchange="previewFile(this, 'mut2-photo-preview', 'mut2-photo-label')">
+                            </div>
+                            <img id="mut2-photo-preview" class="hidden w-16 h-16 object-cover rounded border border-slate-600">
+                            <button onclick="doMutualAnalysis()" class="bg-purple-600 hover:bg-purple-500 px-6 py-4 rounded-lg font-bold transition whitespace-nowrap">Знайти перетини</button>
+                        </div>
+                    </div>
+                </div>
+
+                <div id="analyze-loader" class="hidden text-center text-slate-400 my-8">⏳ Аналіз графів...</div>
+                <div id="analyze-results" class="grid gap-6"></div>
+            </div>
+
+            <!-- Вкладка: ПОРІВНЯННЯ ОБЛИЧ (1-на-1) -->
+            <div id="view-compare" class="hidden">
+                <div class="bg-slate-800 p-6 rounded-xl border border-slate-700 mb-6">
+                    <h2 class="text-lg font-bold text-emerald-400 mb-4">🎭 Біометричне порівняння двох облич (1-на-1)</h2>
+                    <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+                        <div class="flex gap-4 items-center">
+                            <div class="file-upload-wrapper w-full bg-slate-900 border-2 border-dashed border-slate-600 rounded-lg p-5 text-center hover:border-emerald-500 transition">
+                                <span id="cmp1-photo-label" class="text-slate-400 text-sm">Натисніть, щоб обрати Фото #1...</span>
+                                <input type="file" id="cmp1-photo-input" accept="image/*" onchange="previewFile(this, 'cmp1-photo-preview', 'cmp1-photo-label')">
+                            </div>
+                            <img id="cmp1-photo-preview" class="hidden w-20 h-20 object-cover rounded-lg border border-slate-600 shrink-0">
+                        </div>
+                        <div class="flex gap-4 items-center">
+                            <div class="file-upload-wrapper w-full bg-slate-900 border-2 border-dashed border-slate-600 rounded-lg p-5 text-center hover:border-emerald-500 transition">
+                                <span id="cmp2-photo-label" class="text-slate-400 text-sm">Натисніть, щоб обрати Фото #2...</span>
+                                <input type="file" id="cmp2-photo-input" accept="image/*" onchange="previewFile(this, 'cmp2-photo-preview', 'cmp2-photo-label')">
+                            </div>
+                            <img id="cmp2-photo-preview" class="hidden w-20 h-20 object-cover rounded-lg border border-slate-600 shrink-0">
+                        </div>
+                    </div>
+                    <button onclick="doCompareFaces()" class="w-full bg-emerald-600 hover:bg-emerald-500 py-3.5 rounded-lg font-bold text-white transition">🔍 Порівняти обличчя</button>
+                </div>
+
+                <div id="compare-loader" class="hidden text-center text-slate-400 my-8">⏳ Виділення біометричних векторів (AdaFace ONNX) та порівняння...</div>
+                <div id="compare-results"></div>
+            </div>
+
+            <!-- Вкладка: АДМІН -->
+            <div id="view-admin" class="hidden">
+                <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-8">
+                    <div class="bg-slate-800 p-6 rounded-xl border border-slate-700">
+                        <div class="text-slate-400 text-sm mb-1">Облич у базі</div>
+                        <div id="stat-faces" class="text-3xl font-bold text-white">...</div>
+                    </div>
+                    <div class="bg-slate-800 p-6 rounded-xl border border-slate-700">
+                        <div class="text-slate-400 text-sm mb-1">Оброблено сторінок</div>
+                        <div id="stat-pages" class="text-3xl font-bold text-white">...</div>
+                    </div>
+                    <div class="bg-slate-800 p-6 rounded-xl border border-slate-700">
+                        <div class="text-slate-400 text-sm mb-1">Розмір БД</div>
+                        <div id="stat-size" class="text-3xl font-bold text-emerald-400">...</div>
+                    </div>
+                </div>
+
+                <!-- Керування воркерами -->
+                <div class="bg-slate-800 rounded-xl border border-slate-700 overflow-hidden mb-8">
+                    <div class="px-6 py-4 border-b border-slate-700 bg-slate-800/50">
+                        <h2 class="text-lg font-bold">⚙️ Керування Воркерами</h2>
+                    </div>
+                    <div class="p-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4" id="workers-grid"></div>
+                </div>
+
+                <!-- Менеджер завдань та черг -->
+                <div class="bg-slate-800 rounded-xl border border-slate-700 overflow-hidden mb-8">
+                    <div class="px-6 py-4 border-b border-slate-700 bg-slate-800/50">
+                        <h2 class="text-lg font-bold">📋 Менеджер Завдань та Черг</h2>
+                    </div>
+                    <div class="p-6 grid grid-cols-1 md:grid-cols-2 gap-8">
+                        <div>
+                            <h3 class="text-emerald-400 font-bold mb-4">Додати завдання</h3>
+                            <label class="block text-xs text-slate-400 mb-1">Платформа / Воркер:</label>
+                            <select id="task-type" class="w-full bg-slate-900 border border-slate-600 rounded-lg px-4 py-3 text-white mb-3 focus:outline-none focus:border-emerald-500">
+                                <option value="fbig">FB / IG (Посилання)</option>
+                                <option value="vk">VK (Цифрові ID або посилання id...)</option>
+                                <option value="ok">OK (Цифрові ID)</option>
+                                <option value="web_fast">Web (Швидкий)</option>
+                                <option value="web_deep">Web (Глибокий)</option>
+                                <option value="tg">Telegram Канал (На моніторинг)</option>
+                            </select>
+
+                            <label class="block text-xs text-slate-400 mb-1">Пріоритет у черзі:</label>
+                            <select id="task-position" class="w-full bg-slate-900 border border-slate-600 rounded-lg px-4 py-3 text-white mb-3 focus:outline-none focus:border-emerald-500">
+                                <option value="top">🚀 В початок черги (ТОП пріоритет)</option>
+                                <option value="bottom">📥 В кінець черги (Звичайний пріоритет)</option>
+                            </select>
+
+                            <textarea id="task-payload" placeholder="Вставте посилання або ID через пробіл/новий рядок..." class="w-full bg-slate-900 border border-slate-600 rounded-lg px-4 py-3 text-white mb-4 h-32 focus:outline-none focus:border-emerald-500 custom-scrollbar"></textarea>
+                            <button onclick="addTask()" class="w-full bg-blue-600 hover:bg-blue-500 py-3 rounded-lg font-bold transition">Додати в чергу</button>
+                            <div id="task-msg" class="mt-3 text-sm text-center"></div>
+                        </div>
+                        
+                        <div>
+                            <h3 class="text-emerald-400 font-bold mb-4">Стан черг (Очікують обробки)</h3>
+                            <div class="space-y-3" id="queue-status"></div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Моніторинг Telegram-каналів -->
+                <div class="bg-slate-800 rounded-xl border border-slate-700 overflow-hidden">
+                    <div class="px-6 py-4 border-b border-slate-700 bg-slate-800/50 flex justify-between items-center">
+                        <h2 class="text-lg font-bold">📡 Моніторинг Telegram-каналів</h2>
+                        <button onclick="fetchTgChannels()" class="text-xs bg-slate-700 hover:bg-slate-600 px-3 py-1.5 rounded text-slate-200 transition">🔄 Оновити список</button>
+                    </div>
+                    <div class="p-6">
+                        <div class="flex flex-col sm:flex-row gap-3 mb-6">
+                            <input type="text" id="tg-new-link" placeholder="https://t.me/channel_name ..." class="flex-1 bg-slate-900 border border-slate-600 rounded-lg px-4 py-2.5 text-sm text-white focus:outline-none focus:border-emerald-500">
+                            <select id="tg-new-pos" class="bg-slate-900 border border-slate-600 rounded-lg px-3 py-2.5 text-sm text-white focus:outline-none focus:border-emerald-500">
+                                <option value="top">🚀 В ТОП черги</option>
+                                <option value="bottom">📥 В кінець черги</option>
+                            </select>
+                            <button onclick="addTgChannelDirect()" class="bg-emerald-600 hover:bg-emerald-500 px-5 py-2.5 rounded-lg text-sm font-bold transition whitespace-nowrap">Додати канал</button>
+                        </div>
+                        <div id="tg-channels-list" class="space-y-2 max-h-96 overflow-y-auto custom-scrollbar"></div>
+                    </div>
+                </div>
+            </div>
+
+        </div>
+    </div>
+
+    <script>
+        let currentRole = null;
+        let adminInterval = null;
+        let activeQueueType = null;
+        let queueSearchTimer = null;
+
+        // Захист тумблерів від перезапису під час перемикання
+        let pendingWorkerToggles = new Set();
+        let workersRenderedOnce = false;
+
+        const workerNames = {
+            "vk": "VKontakte", "ok": "Odnoklassniki", "fbig": "Facebook/Instagram", 
+            "tg": "Telegram", "web_fast": "Web (Швидкий)", "web_deep": "Web (Глибокий)", "local": "Offline HTML"
+        };
+        const queueNames = {
+            "vk": "VKontakte", "ok": "Odnoklassniki", "fbig": "FB/IG NoProxy", 
+            "web_fast": "Web Fast", "web_deep": "Web Deep", "tg": "Telegram (Первинний збір)"
+        };
+
+        function escapeHtml(str) {
+            if (!str) return '';
+            return String(str)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#039;');
+        }
+
+        async function init() {
+            const ping = await fetch('/api/ping').then(r => r.json()).catch(() => ({enabled: false}));
+            if (!ping.enabled) { showScreen('screen-disabled'); return; }
+
+            const me = await fetch('/api/me');
+            if (me.ok) {
+                const data = await me.json();
+                currentRole = data.role;
+                document.getElementById('user-role-badge').innerText = currentRole.toUpperCase();
+                if (currentRole === 'admin') {
+                    document.getElementById('tab-admin').classList.remove('hidden');
+                    fetchAdminStatus();
+                    fetchTgChannels();
+                    adminInterval = setInterval(fetchAdminStatus, 3500);
+                }
+                showScreen('screen-app');
+            } else {
+                showScreen('screen-login');
+            }
+        }
+
+        function showScreen(id) {
+            ['screen-disabled', 'screen-login', 'screen-app'].forEach(s => document.getElementById(s).classList.add('hidden'));
+            document.getElementById(id).classList.remove('hidden');
+        }
+
+        function switchTab(tabId) {
+            ['view-search', 'view-analyze', 'view-compare', 'view-admin'].forEach(v => document.getElementById(v).classList.add('hidden'));
+            ['tab-search', 'tab-analyze', 'tab-compare', 'tab-admin'].forEach(b => document.getElementById(b).classList.remove('active'));
+            document.getElementById(`view-${tabId}`).classList.remove('hidden');
+            document.getElementById(`tab-${tabId}`).classList.add('active');
+            if (tabId === 'admin' && currentRole === 'admin') {
+                fetchAdminStatus();
+                fetchTgChannels();
+            }
+        }
+
+        function switchSubTab(parent, type) {
+            if(parent === 'search') {
+                ['search-module-text', 'search-module-photo'].forEach(v => document.getElementById(v).classList.add('hidden'));
+                ['search-subtab-text', 'search-subtab-photo'].forEach(b => { document.getElementById(b).classList.remove('active', 'bg-slate-800'); document.getElementById(b).classList.add('text-slate-400'); });
+                document.getElementById(`search-module-${type}`).classList.remove('hidden');
+                document.getElementById(`search-subtab-${type}`).classList.add('active', 'bg-slate-800');
+                document.getElementById(`search-subtab-${type}`).classList.remove('text-slate-400');
+            } else if (parent === 'analyze') {
+                ['analyze-module-contacts', 'analyze-module-mutual'].forEach(v => document.getElementById(v).classList.add('hidden'));
+                ['analyze-subtab-contacts', 'analyze-subtab-mutual'].forEach(b => { document.getElementById(b).classList.remove('active', 'bg-slate-800'); document.getElementById(b).classList.add('text-slate-400'); });
+                document.getElementById(`analyze-module-${type}`).classList.remove('hidden');
+                document.getElementById(`analyze-subtab-${type}`).classList.add('active', 'bg-slate-800');
+                document.getElementById(`analyze-subtab-${type}`).classList.remove('text-slate-400');
+            }
+        }
+
+        function previewFile(input, imgId, labelId) {
+            if (input.files && input.files[0]) {
+                const reader = new FileReader();
+                reader.onload = e => {
+                    document.getElementById(imgId).src = e.target.result;
+                    document.getElementById(imgId).classList.remove('hidden');
+                    document.getElementById(labelId).innerText = input.files[0].name;
+                };
+                reader.readAsDataURL(input.files[0]);
+            }
+        }
+
+        async function login() {
+            const pass = document.getElementById('passkey').value;
+            const res = await fetch('/api/login', {
+                method: 'POST', headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({password: pass})
+            });
+            if (res.ok) { window.location.reload(); } 
+            else { 
+                const err = document.getElementById('login-error');
+                err.innerText = "Невірний ключ!"; err.classList.remove('hidden');
+            }
+        }
+
+        async function logout() {
+            await fetch('/api/logout', {method: 'POST'});
+            window.location.reload();
+        }
+
+        async function apiCall(endpoint, method='GET', body=null) {
+            const opts = { method: method };
+            if (body) {
+                if (body instanceof FormData) opts.body = body;
+                else { opts.headers = {'Content-Type': 'application/json'}; opts.body = JSON.stringify(body); }
+            }
+            const res = await fetch(endpoint, opts);
+            if (!res.ok) { const e = await res.json().catch(()=>({error: 'Помилка'})); throw new Error(e.error); }
+            return await res.json();
+        }
+
+        // --- АВТОПЕРЕВІРКА ДОСТУПНОСТІ ОРИГІНАЛЬНИХ ФОТО ---
+        function verifyOriginalPhotos(rootEl = document) {
+            const wrappers = rootEl.querySelectorAll('.orig-photo-check[data-Status="unchecked"]');
+            wrappers.forEach(wrap => {
+                wrap.setAttribute('data-Status', 'checking');
+                const url = wrap.getAttribute('data-url');
+                if (!url) return;
+
+                const testImg = new Image();
+                testImg.referrerPolicy = 'no-referrer';
+                testImg.onload = () => {
+                    if (testImg.naturalWidth > 0) {
+                        wrap.classList.remove('hidden');
+                    }
+                };
+                testImg.onerror = () => {
+                    wrap.remove();
+                };
+                testImg.src = url;
+            });
+        }
+
+        function toggleOriginal(btn) {
+            const wrap = btn.closest('.orig-photo-check');
+            const url = wrap.getAttribute('data-url');
+            const container = btn.nextElementSibling;
+            if (container.classList.contains('hidden')) {
+                container.innerHTML = `<img src="${escapeHtml(url)}" referrerpolicy="no-referrer" class="mt-3 rounded-lg max-w-full max-h-96 object-contain border border-slate-600" loading="lazy" onerror="this.closest('.orig-photo-check').remove()">`;
+                container.classList.remove('hidden');
+                btn.innerText = 'Сховати оригінал';
+                btn.classList.replace('bg-slate-700', 'bg-red-600');
+            } else {
+                container.innerHTML = '';
+                container.classList.add('hidden');
+                btn.innerText = 'Показати оригінал';
+                btn.classList.replace('bg-red-600', 'bg-slate-700');
+            }
+        }
+
+        function renderFaceCard(r) {
+            const pageLink = r.page_url && r.page_url.startsWith('http') 
+                ? `<a href="${escapeHtml(r.page_url)}" target="_blank" rel="noopener noreferrer" class="text-blue-400 hover:underline break-all">🔗 Сторінка: ${escapeHtml(r.page_url)}</a>` 
+                : `<span class="text-slate-400 break-all">📁 Джерело: ${escapeHtml(r.page_url || 'N/A')}</span>`;
+
+            const photoLink = r.photo_url && r.photo_url.startsWith('http')
+                ? `<a href="${escapeHtml(r.photo_url)}" target="_blank" rel="noopener noreferrer" class="text-emerald-400 hover:underline break-all">🖼 Посилання на фото</a>`
+                : (r.photo_url ? `<span class="text-slate-500 break-all">🖼 Фото: ${escapeHtml(r.photo_url)}</span>` : '');
+                
+            const img = r.crop_b64 
+                ? `<img src="${r.crop_b64}" class="w-24 h-24 rounded-lg object-cover border border-slate-600 shrink-0" loading="lazy">` 
+                : `<div class="w-24 h-24 rounded-lg bg-slate-800 flex items-center justify-center border border-slate-700 text-xs shrink-0 text-slate-500">No Img</div>`;
+                
+            const simBadge = r.sim ? `<span class="bg-emerald-600 text-white px-2 py-0.5 rounded text-xs ml-2">${r.sim}%</span>` : '';
+            
+            let originalBtn = '';
+            if (r.photo_url && r.photo_url.startsWith('http') && !r.photo_url.includes('t.me/')) {
+                originalBtn = `
+                    <div class="orig-photo-check hidden mt-3" data-Status="unchecked" data-url="${escapeHtml(r.photo_url)}">
+                        <button onclick="toggleOriginal(this)" class="text-xs bg-slate-700 hover:bg-slate-600 text-slate-200 px-3 py-1.5 rounded transition font-medium">Показати оригінал</button>
+                        <div class="hidden mt-2"></div>
+                    </div>`;
+            }
+
+            return `
+                <div class="bg-slate-800 p-4 rounded-xl border border-slate-700 flex gap-4 items-start w-full">
+                    ${img}
+                    <div class="min-w-0 w-full flex flex-col justify-start">
+                        <div class="text-xs font-bold text-emerald-400 mb-1.5 uppercase">${escapeHtml(r.source || 'Match')}${simBadge}</div>
+                        <div class="text-sm text-slate-200 bg-slate-900/70 p-2.5 rounded-lg border border-slate-700/80 mb-2 whitespace-pre-wrap break-words leading-relaxed">${escapeHtml(r.info || 'Немає інфо')}</div>
+                        <div class="text-xs mb-1 leading-tight">${pageLink}</div>
+                        ${photoLink ? `<div class="text-xs mb-1 leading-tight">${photoLink}</div>` : ''}
+                        <div class="text-xs text-slate-500 flex justify-between mt-1.5 pt-1 border-t border-slate-700/50"><span>ID: ${escapeHtml(r.id)}</span><span>${escapeHtml(r.date || '')}</span></div>
+                        ${originalBtn}
+                    </div>
+                </div>`;
+        }
+
+        function renderClusterGroup(title, faces) {
+            if (!faces || faces.length === 0) return '';
+            let html = `<div class="bg-slate-900/50 p-4 rounded-lg border border-slate-700 mb-4"><h3 class="text-emerald-400 font-bold mb-3">${escapeHtml(title)} (${faces.length})</h3><div class="space-y-3">`;
+            faces.slice(0, 12).forEach(f => {
+                html += renderFaceCard(f);
+            });
+            html += `</div></div>`;
+            return html;
+        }
+
+        // --- ADMIN ФУНКЦІЇ З МИТТЄВИМ ВІДГУКОМ ТУМБЛЕРІВ ---
+        function renderOrUpdateWorkers(workersMap) {
+            const grid = document.getElementById('workers-grid');
+            if (!workersRenderedOnce) {
+                grid.innerHTML = '';
+                for (const [key, state] of Object.entries(workersMap)) {
+                    grid.innerHTML += `
+                        <div class="flex justify-between items-center bg-slate-900 p-4 rounded-lg border border-slate-700">
+                            <div>
+                                <div class="font-bold text-slate-200">${workerNames[key] || key}</div>
+                                <div id="worker-label-${key}" class="text-xs ${state ? 'text-emerald-500' : 'text-slate-500'}">${state ? 'Працює' : 'Зупинено'}</div>
+                            </div>
+                            <label class="switch">
+                                <input type="checkbox" id="worker-chk-${key}" onchange="toggleWorker('${key}', this.checked)" ${state ? 'checked' : ''}>
+                                <span class="slider"></span>
+                            </label>
+                        </div>`;
+                }
+                workersRenderedOnce = true;
+            } else {
+                // Оновлюємо тільки ті тумблери, які зараз НЕ перемикаються користувачем
+                for (const [key, state] of Object.entries(workersMap)) {
+                    if (pendingWorkerToggles.has(key)) continue;
+                    const chk = document.getElementById(`worker-chk-${key}`);
+                    const lbl = document.getElementById(`worker-label-${key}`);
+                    if (chk && chk.checked !== state) {
+                        chk.checked = state;
+                    }
+                    if (lbl) {
+                        lbl.innerText = state ? 'Працює' : 'Зупинено';
+                        lbl.className = `text-xs ${state ? 'text-emerald-500' : 'text-slate-500'}`;
+                    }
+                }
+            }
+        }
+
+        async function fetchAdminStatus() {
+            try {
+                const [statusData, tasksData] = await Promise.all([
+                    apiCall('/api/status'),
+                    apiCall('/api/tasks/stats')
+                ]);
+                
+                document.getElementById('stat-faces').innerText = statusData.stats.faces.toLocaleString();
+                document.getElementById('stat-pages').innerText = statusData.stats.pages.toLocaleString();
+                document.getElementById('stat-size').innerText = statusData.stats.db_size;
+
+                renderOrUpdateWorkers(statusData.workers);
+
+                const qContainer = document.getElementById('queue-status');
+                qContainer.innerHTML = '';
+                for (const [key, count] of Object.entries(tasksData)) {
+                    qContainer.innerHTML += `
+                        <div class="flex justify-between items-center bg-slate-900 p-3 rounded-lg border border-slate-700">
+                            <div>
+                                <div class="text-sm font-bold text-slate-200">${queueNames[key] || key}</div>
+                                <div class="text-xs text-emerald-500">${count.toLocaleString()} у черзі</div>
+                            </div>
+                            <div class="flex gap-2">
+                                <button onclick="openQueueModal('${key}')" class="text-xs bg-slate-700 hover:bg-slate-600 text-slate-200 px-3 py-2 rounded transition">👁 Переглянути</button>
+                                <button onclick="clearTask('${key}')" class="text-xs bg-red-900/50 hover:bg-red-600 text-red-200 px-3 py-2 rounded transition">Очистити</button>
+                            </div>
+                        </div>`;
+                }
+            } catch(e) {}
+        }
+
+        async function toggleWorker(key, desiredState) {
+            pendingWorkerToggles.add(key);
+            const chk = document.getElementById(`worker-chk-${key}`);
+            const lbl = document.getElementById(`worker-label-${key}`);
+
+            // Миттєвий оптимістичний відгук в UI
+            if (lbl) {
+                lbl.innerText = desiredState ? 'Працює' : 'Зупинено';
+                lbl.className = `text-xs ${desiredState ? 'text-emerald-500' : 'text-slate-500'}`;
+            }
+            if (chk) chk.disabled = true;
+
+            try {
+                const res = await apiCall('/api/toggle', 'POST', {worker: key, state: desiredState});
+                if (chk) chk.checked = res.state;
+                if (lbl) {
+                    lbl.innerText = res.state ? 'Працює' : 'Зупинено';
+                    lbl.className = `text-xs ${res.state ? 'text-emerald-500' : 'text-slate-500'}`;
+                }
+            } catch(e) {
+                if (chk) chk.checked = !desiredState;
+                if (lbl) {
+                    lbl.innerText = !desiredState ? 'Працює' : 'Зупинено';
+                    lbl.className = `text-xs ${!desiredState ? 'text-emerald-500' : 'text-slate-500'}`;
+                }
+            } finally {
+                if (chk) chk.disabled = false;
+                pendingWorkerToggles.delete(key);
+            }
+        }
+
+        async function addTask() {
+            const type = document.getElementById('task-type').value;
+            const position = document.getElementById('task-position').value;
+            const payload = document.getElementById('task-payload').value;
+            const msg = document.getElementById('task-msg');
+            if(!payload.trim()) return;
+            
+            try {
+                msg.className = 'mt-3 text-sm text-center text-slate-400';
+                msg.innerText = 'Додаємо...';
+                const res = await apiCall('/api/tasks/add', 'POST', {type: type, payload: payload, position: position});
+                msg.className = 'mt-3 text-sm text-center text-emerald-400';
+                msg.innerText = `Успіх! Додано: ${res.added} (${position === 'top' ? 'В ТОП' : 'В кінець'})`;
+                document.getElementById('task-payload').value = '';
+                fetchAdminStatus();
+                if (type === 'tg') fetchTgChannels();
+            } catch(e) {
+                msg.className = 'mt-3 text-sm text-center text-red-400';
+                msg.innerText = e.message;
+            }
+        }
+
+        async function clearTask(type) {
+            if(confirm(`Очистити всю чергу ${queueNames[type]}?`)) {
+                await apiCall('/api/tasks/clear', 'POST', {type: type});
+                fetchAdminStatus();
+                if (type === 'tg') fetchTgChannels();
+            }
+        }
+
+        // --- МОДАЛКА ПЕРЕГЛЯДУ ТА ТОЧКОВОГО ВИДАЛЕННЯ З ЧЕРГИ (З ДЕБАУНСОМ) ---
+        function debouncedLoadQueueItems() {
+            if (queueSearchTimer) clearTimeout(queueSearchTimer);
+            queueSearchTimer = setTimeout(() => {
+                loadQueueItems();
+            }, 250);
+        }
+
+        function openQueueModal(type) {
+            activeQueueType = type;
+            document.getElementById('queue-modal-title').innerText = `Черга: ${queueNames[type] || type}`;
+            document.getElementById('queue-search-input').value = '';
+            document.getElementById('queue-modal').classList.remove('hidden');
+            loadQueueItems();
+        }
+
+        function closeQueueModal() {
+            document.getElementById('queue-modal').classList.add('hidden');
+            activeQueueType = null;
+        }
+
+        async function loadQueueItems() {
+            if (!activeQueueType) return;
+            const q = document.getElementById('queue-search-input').value.trim();
+            const body = document.getElementById('queue-modal-body');
+            body.innerHTML = '<div class="text-center text-slate-400 py-6">⏳ Завантаження...</div>';
+            try {
+                const data = await apiCall(`/api/tasks/list?type=${encodeURIComponent(activeQueueType)}&q=${encodeURIComponent(q)}&limit=150`);
+                const items = data.items || [];
+                document.getElementById('queue-modal-count').innerText = `Показано: ${items.length} (макс. 150)`;
+                if (items.length === 0) {
+                    body.innerHTML = '<div class="text-center text-slate-500 py-6">Черга порожня або нічого не знайдено за фільтром.</div>';
+                    return;
+                }
+                const frag = document.createDocumentFragment();
+                items.forEach(item => {
+                    const row = document.createElement('div');
+                    row.className = 'flex justify-between items-center bg-slate-900 p-3 rounded-lg border border-slate-700 gap-3';
+                    row.innerHTML = `
+                        <div class="min-w-0 flex-1">
+                            <a href="${escapeHtml(item.label)}" target="_blank" rel="noopener noreferrer" class="text-sm text-blue-400 hover:underline break-all font-medium">${escapeHtml(item.label)}</a>
+                            <div class="text-xs text-slate-400 mt-0.5">${escapeHtml(item.meta || '')}</div>
+                        </div>
+                    `;
+                    const delBtn = document.createElement('button');
+                    delBtn.className = 'text-xs bg-red-900/60 hover:bg-red-600 text-red-200 px-3 py-1.5 rounded transition shrink-0';
+                    delBtn.innerText = '🗑 Видалити';
+                    delBtn.onclick = () => deleteQueueItem(activeQueueType, item.id, row);
+                    row.appendChild(delBtn);
+                    frag.appendChild(row);
+                });
+                body.innerHTML = '';
+                body.appendChild(frag);
+            } catch(e) {
+                body.innerHTML = `<div class="text-center text-red-400 py-6">${escapeHtml(e.message)}</div>`;
+            }
+        }
+
+        async function deleteQueueItem(type, itemId, rowElement) {
+            try {
+                await apiCall('/api/tasks/delete_item', 'POST', {type: type, item_id: itemId});
+                rowElement.remove();
+                fetchAdminStatus();
+                if (type === 'tg') fetchTgChannels();
+            } catch(e) {
+                alert(`Помилка видалення: ${e.message}`);
+            }
+        }
+
+        // --- УПРАВЛІННЯ TELEGRAM КАНАЛАМИ ---
+        async function fetchTgChannels() {
+            const container = document.getElementById('tg-channels-list');
+            if (!container) return;
+            try {
+                const data = await apiCall('/api/tg/channels');
+                const channels = data.channels || [];
+                if (channels.length === 0) {
+                    container.innerHTML = '<div class="text-sm text-slate-500 text-center py-4">Жодного каналу не додано на моніторинг.</div>';
+                    return;
+                }
+                container.innerHTML = '';
+                channels.forEach((ch, idx) => {
+                    let statusBadge = '';
+                    if (ch.is_initial_done) {
+                        statusBadge = `<span class="text-emerald-400">✅ На нічному моніторингу (Останній ID: ${ch.last_msg_id})</span>`;
+                    } else if (ch.last_msg_id > 0) {
+                        statusBadge = `<span class="text-amber-400">⏳ В процесі первинного збору (ID: ${ch.last_msg_id})</span>`;
+                    } else {
+                        statusBadge = `<span class="text-blue-400">🔄 Очікує старту первинного збору</span>`;
+                    }
+
+                    const row = document.createElement('div');
+                    row.className = 'flex justify-between items-center bg-slate-900 p-3 rounded-lg border border-slate-700 gap-4';
+                    row.innerHTML = `
+                        <div class="min-w-0 flex-1">
+                            <div class="text-sm font-bold text-slate-200 break-all">
+                                ${idx + 1}. <a href="${escapeHtml(ch.link)}" target="_blank" rel="noopener noreferrer" class="text-blue-400 hover:underline">${escapeHtml(ch.link)}</a>
+                                ${ch.priority > 0 ? `<span class="ml-2 text-xs bg-emerald-900/60 text-emerald-300 px-2 py-0.5 rounded">ТОП (${ch.priority})</span>` : ''}
+                            </div>
+                            <div class="text-xs mt-1">${statusBadge} <span class="text-slate-500 ml-2">${escapeHtml(ch.added_at)}</span></div>
+                        </div>
+                    `;
+                    const delBtn = document.createElement('button');
+                    delBtn.className = 'text-xs bg-red-900/50 hover:bg-red-600 text-red-200 px-3 py-1.5 rounded transition shrink-0';
+                    delBtn.innerText = '🗑 Видалити';
+                    delBtn.onclick = () => removeTgChannelDirect(ch.link);
+                    row.appendChild(delBtn);
+                    container.appendChild(row);
+                });
+            } catch(e) {
+                container.innerHTML = `<div class="text-sm text-red-400 text-center py-4">${escapeHtml(e.message)}</div>`;
+            }
+        }
+
+        async function addTgChannelDirect() {
+            const input = document.getElementById('tg-new-link');
+            const pos = document.getElementById('tg-new-pos').value;
+            const link = input.value.trim();
+            if (!link) return;
+            try {
+                await apiCall('/api/tg/add', 'POST', {payload: link, position: pos});
+                input.value = '';
+                fetchTgChannels();
+                fetchAdminStatus();
+            } catch(e) {
+                alert(e.message);
+            }
+        }
+
+        async function removeTgChannelDirect(link) {
+            if (!confirm(`Видалити канал ${link} з моніторингу?`)) return;
+            try {
+                await apiCall('/api/tg/delete', 'POST', {link: link});
+                fetchTgChannels();
+                fetchAdminStatus();
+            } catch(e) {
+                alert(e.message);
+            }
+        }
+
+        // --- ПОШУК, АНАЛІЗ ТА ПОРІВНЯННЯ ОБЛИЧ ---
+        async function doTextSearch() {
+            const q = document.getElementById('search-query').value;
+            const container = document.getElementById('search-results');
+            document.getElementById('search-loader').classList.remove('hidden'); container.innerHTML = '';
+            try {
+                const results = await apiCall(`/api/search/text?q=${encodeURIComponent(q)}`);
+                if (results.length === 0) container.innerHTML = '<div class="text-slate-400 col-span-2 text-center py-4">Нічого не знайдено</div>';
+                else {
+                    results.forEach(r => container.innerHTML += renderFaceCard(r));
+                    verifyOriginalPhotos(container);
+                }
+            } catch(e) { container.innerHTML = `<div class="text-red-400 col-span-2 text-center">${escapeHtml(e.message)}</div>`; }
+            finally { document.getElementById('search-loader').classList.add('hidden'); }
+        }
+
+        async function doPhotoSearch() {
+            const file = document.getElementById('search-photo-input').files[0];
+            if(!file) return alert('Оберіть фото!');
+            const fd = new FormData(); fd.append('photo', file);
+            
+            const container = document.getElementById('search-results');
+            document.getElementById('search-loader').classList.remove('hidden'); container.innerHTML = '';
+            try {
+                const results = await apiCall('/api/search/photo', 'POST', fd);
+                if (results.length === 0) container.innerHTML = '<div class="text-slate-400 col-span-2 text-center py-4">Збігів не знайдено</div>';
+                else {
+                    results.forEach(r => container.innerHTML += renderFaceCard(r));
+                    verifyOriginalPhotos(container);
+                }
+            } catch(e) { container.innerHTML = `<div class="text-red-400 col-span-2 text-center">${escapeHtml(e.message)}</div>`; }
+            finally { document.getElementById('search-loader').classList.add('hidden'); }
+        }
+
+        async function doContactsAnalysis() {
+            const file = document.getElementById('contact-photo-input').files[0];
+            if(!file) return alert('Оберіть фото!');
+            const fd = new FormData(); fd.append('photo', file);
+            
+            const container = document.getElementById('analyze-results');
+            document.getElementById('analyze-loader').classList.remove('hidden'); container.innerHTML = '';
+            try {
+                const clusters = await apiCall('/api/analyze/contacts', 'POST', fd);
+                if (clusters.length === 0) container.innerHTML = '<div class="text-slate-400 text-center py-4">Контактів не знайдено</div>';
+                else {
+                    clusters.forEach((c, i) => {
+                        container.innerHTML += `
+                            <div class="bg-slate-800 p-6 rounded-xl border border-slate-700">
+                                <h3 class="text-lg font-bold text-emerald-400 mb-4">Контакт #${i+1} (Спільних фото: ${c.count})</h3>
+                                <div class="grid grid-cols-1 md:grid-cols-2 gap-4">${c.faces.slice(0, 10).map(f => renderFaceCard(f)).join('')}</div>
+                            </div>`;
+                    });
+                    verifyOriginalPhotos(container);
+                }
+            } catch(e) { container.innerHTML = `<div class="text-red-400 text-center">${escapeHtml(e.message)}</div>`; }
+            finally { document.getElementById('analyze-loader').classList.add('hidden'); }
+        }
+
+        async function doMutualAnalysis() {
+            const f1 = document.getElementById('mut1-photo-input').files[0];
+            const f2 = document.getElementById('mut2-photo-input').files[0];
+            if(!f1 || !f2) return alert('Оберіть обидва фото!');
+            const fd = new FormData(); fd.append('photo1', f1); fd.append('photo2', f2);
+            
+            const container = document.getElementById('analyze-results');
+            document.getElementById('analyze-loader').classList.remove('hidden'); container.innerHTML = '';
+            try {
+                const mutual = await apiCall('/api/analyze/mutual', 'POST', fd);
+                if (mutual.length === 0) container.innerHTML = '<div class="text-slate-400 text-center py-4">Спільних контактів не знайдено</div>';
+                else {
+                    mutual.forEach((m, i) => {
+                        container.innerHTML += `
+                            <div class="bg-slate-800 p-6 rounded-xl border border-slate-700">
+                                <h2 class="text-xl font-bold text-emerald-400 mb-4">Спільна особа #${i+1}</h2>
+                                ${renderClusterGroup('Знайдені обличчя', m.mutual_faces)}
+                                <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                    ${renderClusterGroup("Зв'язки з Особою 1", m.cluster_1)}
+                                    ${renderClusterGroup("Зв'язки з Особою 2", m.cluster_2)}
+                                </div>
+                            </div>`;
+                    });
+                    verifyOriginalPhotos(container);
+                }
+            } catch(e) { container.innerHTML = `<div class="text-red-400 text-center">${escapeHtml(e.message)}</div>`; }
+            finally { document.getElementById('analyze-loader').classList.add('hidden'); }
+        }
+
+        async function doCompareFaces() {
+            const f1 = document.getElementById('cmp1-photo-input').files[0];
+            const f2 = document.getElementById('cmp2-photo-input').files[0];
+            if (!f1 || !f2) return alert('Оберіть обидва фото для порівняння!');
+
+            const fd = new FormData();
+            fd.append('photo1', f1);
+            fd.append('photo2', f2);
+
+            const container = document.getElementById('compare-results');
+            document.getElementById('compare-loader').classList.remove('hidden');
+            container.innerHTML = '';
+
+            try {
+                const res = await apiCall('/api/compare', 'POST', fd);
+                let badgeColor = 'bg-slate-700 text-slate-200 border-slate-600';
+                let barColor = 'bg-slate-500';
+                if (res.level === 'high') {
+                    badgeColor = 'bg-emerald-900/60 text-emerald-300 border-emerald-500';
+                    barColor = 'bg-emerald-500';
+                } else if (res.level === 'medium') {
+                    badgeColor = 'bg-amber-900/60 text-amber-300 border-amber-500';
+                    barColor = 'bg-amber-500';
+                } else if (res.level === 'low') {
+                    badgeColor = 'bg-orange-900/60 text-orange-300 border-orange-500';
+                    barColor = 'bg-orange-500';
+                } else {
+                    badgeColor = 'bg-red-900/60 text-red-300 border-red-500';
+                    barColor = 'bg-red-500';
+                }
+
+                container.innerHTML = `
+                    <div class="bg-slate-800 p-6 rounded-xl border border-slate-700 max-w-2xl mx-auto">
+                        <div class="flex justify-center items-center gap-8 mb-6">
+                            <div class="text-center">
+                                <img src="${res.crop1_b64}" class="w-32 h-32 rounded-xl object-cover border-2 border-slate-600 shadow-lg mx-auto">
+                                <div class="text-xs text-slate-400 mt-2 font-medium">Обличчя #1</div>
+                            </div>
+                            <div class="text-center">
+                                <div class="text-3xl font-extrabold text-white">${res.similarity_percent}%</div>
+                                <div class="text-xs text-slate-400 mt-1">Косинусна схожість</div>
+                            </div>
+                            <div class="text-center">
+                                <img src="${res.crop2_b64}" class="w-32 h-32 rounded-xl object-cover border-2 border-slate-600 shadow-lg mx-auto">
+                                <div class="text-xs text-slate-400 mt-2 font-medium">Обличчя #2</div>
+                            </div>
+                        </div>
+
+                        <div class="w-full bg-slate-900 rounded-full h-3 mb-6 overflow-hidden border border-slate-700">
+                            <div class="${barColor} h-3 rounded-full transition-all duration-500" style="width: ${Math.max(5, res.similarity_percent)}%"></div>
+                        </div>
+
+                        <div class="p-4 rounded-xl border ${badgeColor} text-center font-bold text-base mb-4">
+                            ${escapeHtml(res.verdict)}
+                        </div>
+
+                        <div class="grid grid-cols-2 gap-4 text-xs text-slate-400 bg-slate-900/70 p-3 rounded-lg border border-slate-700/80">
+                            <div>Cosine Similarity: <span class="text-slate-200 font-mono">${res.raw_cosine}</span></div>
+                            <div>Cosine Distance: <span class="text-slate-200 font-mono">${res.cosine_distance}</span></div>
+                        </div>
+                    </div>`;
+            } catch(e) {
+                container.innerHTML = `<div class="text-red-400 text-center bg-slate-800 p-4 rounded-xl border border-red-800/50">${escapeHtml(e.message)}</div>`;
+            } finally {
+                document.getElementById('compare-loader').classList.add('hidden');
+            }
+        }
+
+        init();
+    </script>
+</body>
+</html>

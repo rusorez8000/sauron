@@ -1,0 +1,25 @@
+/target
+Cargo.lock
+**/*.rs.bk
+*allowed_ips.json
+*adaface.onnx.data
+*chrome_profile_deep_worker
+*chrome_profile_test
+*database_crops -> /data/database_crops
+*database_crops
+*downloads_harvester
+*errors_log.txt
+*fbig_queue_dump.txt
+*harvester_offline_processed
+*local_photos
+*mask_white.jpg
+*nginx_ips.conf
+*offline_html_processed
+*offline_html_queue
+*old_versions
+*venv
+*search_requests
+*reports
+*__pycache__
+*photos
+*.env
